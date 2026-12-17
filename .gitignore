@@ -46,3 +46,8 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Kredensial signing release (KasKu)
+android/key.properties
+*.jks
+*.keystore
