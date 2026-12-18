@@ -1,125 +1,31 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
 import '../models/budget_model.dart';
 import '../models/category_model.dart';
-import '../storage/database_helper.dart';
+import '../state/budget_state.dart';
 import 'app_ui_helpers.dart';
 
 /// Halaman pengelolaan anggaran bulanan per kategori pengeluaran.
-class BudgetsPage extends StatefulWidget {
+///
+/// Data anggaran dan realisasi pengeluaran dibaca dari [BudgetState].
+class BudgetsPage extends StatelessWidget {
   const BudgetsPage({
     super.key,
-    required this.monthKey,
     required this.onPreviousMonth,
     required this.onNextMonth,
-    this.refreshTick = 0,
-    this.database,
-    this.onDataChanged,
   });
 
-  final String monthKey;
   final VoidCallback onPreviousMonth;
   final VoidCallback onNextMonth;
-  final int refreshTick;
-  final DatabaseHelper? database;
-  final VoidCallback? onDataChanged;
 
-  @override
-  State<BudgetsPage> createState() => _BudgetsPageState();
-}
-
-class _BudgetsPageState extends State<BudgetsPage> {
-  late final DatabaseHelper _db;
-  bool _isLoading = true;
-  String? _errorMessage;
-
-  List<CategoryModel> _expenseCategories = [];
-  List<_BudgetViewItem> _items = [];
-  double _totalLimit = 0;
-  double _totalSpent = 0;
-  int _overBudgetCount = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _db = widget.database ?? DatabaseHelper.instance;
-    _loadBudgets();
-  }
-
-  @override
-  void didUpdateWidget(covariant BudgetsPage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.monthKey != widget.monthKey ||
-        oldWidget.refreshTick != widget.refreshTick) {
-      _loadBudgets();
-    }
-  }
-
-  Future<void> _loadBudgets() async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
-
-    try {
-      final categories = await _db.getCategories(
-        type: CategoryModel.typeExpense,
-      );
-      final budgets = await _db.getBudgetsByMonth(widget.monthKey);
-      final expenseByCategory = await _db.getExpenseByCategory(widget.monthKey);
-
-      final categoryMap = <String, CategoryModel>{};
-      for (final category in categories) {
-        categoryMap[category.id] = category;
-      }
-
-      var totalLimit = 0.0;
-      var totalSpent = 0.0;
-      var overCount = 0;
-      final viewItems = <_BudgetViewItem>[];
-
-      for (final budget in budgets) {
-        final spent = expenseByCategory[budget.categoryId] ?? 0.0;
-        totalLimit += budget.limitAmount;
-        totalSpent += spent;
-        if (spent > budget.limitAmount) {
-          overCount++;
-        }
-        viewItems.add(
-          _BudgetViewItem(
-            budget: budget,
-            category: categoryMap[budget.categoryId],
-            spent: spent,
-          ),
-        );
-      }
-
-      viewItems.sort((a, b) {
-        final nameA = a.category?.name ?? '';
-        final nameB = b.category?.name ?? '';
-        return nameA.compareTo(nameB);
-      });
-
-      if (!mounted) return;
-      setState(() {
-        _expenseCategories = categories;
-        _items = viewItems;
-        _totalLimit = totalLimit;
-        _totalSpent = totalSpent;
-        _overBudgetCount = overCount;
-        _isLoading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Gagal memuat anggaran: $e';
-        _isLoading = false;
-      });
-    }
-  }
-
-  Future<void> _openBudgetForm({_BudgetViewItem? existing}) async {
-    if (_expenseCategories.isEmpty) {
+  Future<void> _openBudgetForm(
+    BuildContext context, {
+    BudgetProgressItem? existing,
+  }) async {
+    final budgetState = context.read<BudgetState>();
+    final categories = budgetState.expenseCategories;
+    if (categories.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -133,25 +39,24 @@ class _BudgetsPageState extends State<BudgetsPage> {
     final result = await showDialog<_BudgetFormResult>(
       context: context,
       builder: (_) => _BudgetFormDialog(
-        categories: _expenseCategories,
+        categories: categories,
         existingBudget: existing?.budget,
         existingCategory: existing?.category,
       ),
     );
-    if (result == null || !mounted) return;
+    if (result == null || !context.mounted) return;
 
     try {
       final budget = BudgetModel(
-        id: existing?.budget.id ?? _db.generateId(),
+        id: existing?.budget.id ?? budgetState.generateBudgetId(),
         categoryId: result.categoryId,
-        month: widget.monthKey,
+        month: budgetState.monthKey,
         limitAmount: result.limitAmount,
         syncStatus: BudgetModel.statusPending,
         updatedAt: DateTime.now(),
       );
-      await _db.saveBudget(budget);
-      if (!mounted) return;
-
+      await budgetState.saveBudget(budget);
+      if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -161,10 +66,8 @@ class _BudgetsPageState extends State<BudgetsPage> {
           ),
         ),
       );
-      await _loadBudgets();
-      widget.onDataChanged?.call();
     } catch (e) {
-      if (!mounted) return;
+      if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Gagal menyimpan anggaran: $e'),
@@ -174,15 +77,20 @@ class _BudgetsPageState extends State<BudgetsPage> {
     }
   }
 
-  Future<void> _deleteBudget(_BudgetViewItem item) async {
+  Future<void> _deleteBudget(
+    BuildContext context,
+    BudgetProgressItem item,
+  ) async {
+    final budgetState = context.read<BudgetState>();
     final categoryName = item.category?.name ?? 'kategori ini';
+    final monthLabel = AppUiHelpers.formatMonthLabel(budgetState.monthKey);
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Hapus Anggaran?'),
         content: Text(
-          'Batas anggaran untuk "$categoryName" pada '
-          '${AppUiHelpers.formatMonthLabel(widget.monthKey)} akan dihapus.',
+          'Batas anggaran untuk "$categoryName" pada $monthLabel akan dihapus.',
         ),
         actions: [
           TextButton(
@@ -196,15 +104,13 @@ class _BudgetsPageState extends State<BudgetsPage> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !context.mounted) return;
 
-    await _db.deleteBudget(item.budget.id);
-    if (!mounted) return;
+    await budgetState.deleteBudget(item.budget.id);
+    if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Anggaran berhasil dihapus.')),
     );
-    await _loadBudgets();
-    widget.onDataChanged?.call();
   }
 
   @override
@@ -212,11 +118,14 @@ class _BudgetsPageState extends State<BudgetsPage> {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
-    if (_isLoading) {
+    // watch: halaman anggaran mengikuti state BudgetState secara reaktif.
+    final budgetState = context.watch<BudgetState>();
+
+    if (budgetState.isLoading) {
       return const Center(child: CircularProgressIndicator());
     }
 
-    if (_errorMessage != null) {
+    if (budgetState.errorMessage != null) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -229,10 +138,10 @@ class _BudgetsPageState extends State<BudgetsPage> {
                 color: colorScheme.error,
               ),
               const SizedBox(height: 12),
-              Text(_errorMessage!, textAlign: TextAlign.center),
+              Text(budgetState.errorMessage!, textAlign: TextAlign.center),
               const SizedBox(height: 16),
               FilledButton.icon(
-                onPressed: _loadBudgets,
+                onPressed: () => context.read<BudgetState>().load(),
                 icon: const Icon(Icons.refresh_rounded),
                 label: const Text('Coba Lagi'),
               ),
@@ -242,10 +151,14 @@ class _BudgetsPageState extends State<BudgetsPage> {
       );
     }
 
-    final totalRatio = _totalLimit > 0 ? (_totalSpent / _totalLimit) : 0.0;
+    final items = budgetState.items;
+    final totalRatio = budgetState.totalLimit > 0
+        ? budgetState.totalSpent / budgetState.totalLimit
+        : 0.0;
+    final overCount = budgetState.overBudgetCount;
 
     return RefreshIndicator(
-      onRefresh: _loadBudgets,
+      onRefresh: () => context.read<BudgetState>().load(),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
@@ -257,12 +170,12 @@ class _BudgetsPageState extends State<BudgetsPage> {
                 children: [
                   IconButton(
                     tooltip: 'Bulan sebelumnya',
-                    onPressed: widget.onPreviousMonth,
+                    onPressed: onPreviousMonth,
                     icon: const Icon(Icons.chevron_left_rounded),
                   ),
                   Expanded(
                     child: Text(
-                      AppUiHelpers.formatMonthLabel(widget.monthKey),
+                      AppUiHelpers.formatMonthLabel(budgetState.monthKey),
                       style: textTheme.titleMedium,
                       textAlign: TextAlign.center,
                       overflow: TextOverflow.ellipsis,
@@ -270,7 +183,7 @@ class _BudgetsPageState extends State<BudgetsPage> {
                   ),
                   IconButton(
                     tooltip: 'Bulan berikutnya',
-                    onPressed: widget.onNextMonth,
+                    onPressed: onNextMonth,
                     icon: const Icon(Icons.chevron_right_rounded),
                   ),
                 ],
@@ -279,7 +192,7 @@ class _BudgetsPageState extends State<BudgetsPage> {
           ),
           const SizedBox(height: 12),
           Card(
-            color: _overBudgetCount > 0
+            color: overCount > 0
                 ? colorScheme.errorContainer
                 : colorScheme.primaryContainer,
             child: Padding(
@@ -290,17 +203,17 @@ class _BudgetsPageState extends State<BudgetsPage> {
                   Text(
                     'Total Anggaran Terpasang',
                     style: textTheme.labelLarge?.copyWith(
-                      color: _overBudgetCount > 0
+                      color: overCount > 0
                           ? colorScheme.onErrorContainer
                           : colorScheme.onPrimaryContainer,
                     ),
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    AppUiHelpers.formatCurrency(_totalLimit),
+                    AppUiHelpers.formatCurrency(budgetState.totalLimit),
                     style: textTheme.headlineSmall?.copyWith(
                       fontWeight: FontWeight.bold,
-                      color: _overBudgetCount > 0
+                      color: overCount > 0
                           ? colorScheme.onErrorContainer
                           : colorScheme.onPrimaryContainer,
                     ),
@@ -310,19 +223,21 @@ class _BudgetsPageState extends State<BudgetsPage> {
                     value: totalRatio.clamp(0.0, 1.0),
                     minHeight: 8,
                     borderRadius: BorderRadius.circular(8),
-                    color: _overBudgetCount > 0
+                    color: overCount > 0
                         ? colorScheme.error
                         : colorScheme.primary,
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    _overBudgetCount > 0
-                        ? 'Terpakai ${AppUiHelpers.formatCurrency(_totalSpent)} • '
-                            '$_overBudgetCount kategori melewati batas'
-                        : 'Terpakai ${AppUiHelpers.formatCurrency(_totalSpent)} '
-                            'dari ${_items.length} kategori terpantau',
+                    overCount > 0
+                        ? 'Terpakai '
+                              '${AppUiHelpers.formatCurrency(budgetState.totalSpent)}'
+                              ' • $overCount kategori melewati batas'
+                        : 'Terpakai '
+                              '${AppUiHelpers.formatCurrency(budgetState.totalSpent)}'
+                              ' dari ${items.length} kategori terpantau',
                     style: textTheme.bodySmall?.copyWith(
-                      color: _overBudgetCount > 0
+                      color: overCount > 0
                           ? colorScheme.onErrorContainer
                           : colorScheme.onPrimaryContainer,
                     ),
@@ -333,12 +248,12 @@ class _BudgetsPageState extends State<BudgetsPage> {
           ),
           const SizedBox(height: 12),
           FilledButton.tonalIcon(
-            onPressed: () => _openBudgetForm(),
+            onPressed: () => _openBudgetForm(context),
             icon: const Icon(Icons.add_chart_rounded),
             label: const Text('Atur Anggaran Kategori'),
           ),
           const SizedBox(height: 16),
-          if (_items.isEmpty)
+          if (items.isEmpty)
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(24),
@@ -369,12 +284,12 @@ class _BudgetsPageState extends State<BudgetsPage> {
               ),
             )
           else
-            ..._items.map((item) {
-              final limit = item.budget.limitAmount;
-              final ratio = limit > 0 ? item.spent / limit : 0.0;
-              final isOver = ratio > 1.0;
-              final isNear = !isOver && ratio >= 0.8;
-              final remaining = limit - item.spent;
+            ...items.map((item) {
+              final limit = item.limit;
+              final ratio = item.ratio;
+              final isOver = item.isOver;
+              final isNear = item.isNear;
+              final remaining = item.remaining;
 
               final Color statusColor;
               final String statusLabel;
@@ -452,12 +367,13 @@ class _BudgetsPageState extends State<BudgetsPage> {
                           ),
                           IconButton(
                             tooltip: 'Edit batas',
-                            onPressed: () => _openBudgetForm(existing: item),
+                            onPressed: () =>
+                                _openBudgetForm(context, existing: item),
                             icon: const Icon(Icons.edit_rounded, size: 20),
                           ),
                           IconButton(
                             tooltip: 'Hapus anggaran',
-                            onPressed: () => _deleteBudget(item),
+                            onPressed: () => _deleteBudget(context, item),
                             icon: Icon(
                               Icons.delete_outline_rounded,
                               size: 20,
@@ -487,8 +403,10 @@ class _BudgetsPageState extends State<BudgetsPage> {
                           const SizedBox(width: 8),
                           Text(
                             isOver
-                                ? 'Lebih ${AppUiHelpers.formatCurrency(remaining.abs())}'
-                                : 'Sisa ${AppUiHelpers.formatCurrency(remaining)}',
+                                ? 'Lebih '
+                                      '${AppUiHelpers.formatCurrency(remaining.abs())}'
+                                : 'Sisa '
+                                      '${AppUiHelpers.formatCurrency(remaining)}',
                             style: textTheme.bodySmall?.copyWith(
                               color: statusColor,
                               fontWeight: FontWeight.w600,
@@ -505,18 +423,6 @@ class _BudgetsPageState extends State<BudgetsPage> {
       ),
     );
   }
-}
-
-class _BudgetViewItem {
-  const _BudgetViewItem({
-    required this.budget,
-    required this.category,
-    required this.spent,
-  });
-
-  final BudgetModel budget;
-  final CategoryModel? category;
-  final double spent;
 }
 
 class _BudgetFormResult {
@@ -570,8 +476,10 @@ class _BudgetFormDialogState extends State<_BudgetFormDialog> {
   }
 
   void _submit() {
-    final cleaned =
-        _limitController.text.trim().replaceAll(' ', '').replaceAll(',', '.');
+    final cleaned = _limitController.text
+        .trim()
+        .replaceAll(' ', '')
+        .replaceAll(',', '.');
     final parsed = double.tryParse(cleaned);
     if (parsed == null || parsed.isNaN || parsed.isInfinite || parsed <= 0) {
       setState(() {
@@ -610,10 +518,7 @@ class _BudgetFormDialogState extends State<_BudgetFormDialog> {
                     items: widget.categories.map((cat) {
                       return DropdownMenuItem<String>(
                         value: cat.id,
-                        child: Text(
-                          cat.name,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                        child: Text(cat.name, overflow: TextOverflow.ellipsis),
                       );
                     }).toList(),
                     onChanged: (value) {
@@ -645,10 +550,7 @@ class _BudgetFormDialogState extends State<_BudgetFormDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Batal'),
         ),
-        FilledButton(
-          onPressed: _submit,
-          child: const Text('Simpan'),
-        ),
+        FilledButton(onPressed: _submit, child: const Text('Simpan')),
       ],
     );
   }

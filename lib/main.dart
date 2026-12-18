@@ -1,7 +1,14 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
 import 'auth_gate.dart';
 import 'pages/app_ui_helpers.dart';
+import 'services/currency_api_service.dart';
+import 'state/auth_state.dart';
+import 'state/budget_state.dart';
+import 'state/currency_state.dart';
+import 'state/settings_state.dart';
+import 'state/transaction_state.dart';
 import 'storage/database_helper.dart';
 import 'storage/prefs_service.dart';
 
@@ -12,61 +19,66 @@ Future<void> main() async {
 }
 
 /// Root widget AmbaJaya Wallet (KasKu).
-class AmbaJayaWalletApp extends StatefulWidget {
+///
+/// Seluruh ChangeNotifier didaftarkan pada MultiProvider di atas MaterialApp
+/// sehingga state dapat diakses dari semua halaman.
+class AmbaJayaWalletApp extends StatelessWidget {
   const AmbaJayaWalletApp({
     super.key,
     required this.prefsService,
     this.database,
+    this.currencyApiService,
   });
 
   final PrefsService prefsService;
   final DatabaseHelper? database;
-
-  @override
-  State<AmbaJayaWalletApp> createState() => _AmbaJayaWalletAppState();
-}
-
-class _AmbaJayaWalletAppState extends State<AmbaJayaWalletApp> {
-  late ThemeMode _themeMode;
-  late String _defaultCurrency;
-
-  @override
-  void initState() {
-    super.initState();
-    _themeMode = AppUiHelpers.themeModeFromString(
-      widget.prefsService.getThemeMode(),
-    );
-    _defaultCurrency = widget.prefsService.getDefaultCurrency();
-  }
-
-  void _handleThemeModeChanged(ThemeMode mode) {
-    setState(() => _themeMode = mode);
-    widget.prefsService.setThemeMode(AppUiHelpers.themeModeToString(mode));
-  }
-
-  void _handleDefaultCurrencyChanged(String currencyCode) {
-    setState(() => _defaultCurrency = currencyCode);
-    widget.prefsService.setDefaultCurrency(currencyCode);
-  }
+  final CurrencyApiService? currencyApiService;
 
   @override
   Widget build(BuildContext context) {
-    // TODO (Azwar - Provider): bungkus MaterialApp di bawah ini dengan
-    // MultiProvider (AuthState, TransactionState, BudgetState, SettingsState).
+    final db = database ?? DatabaseHelper.instance;
+
+    return MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => AuthState()),
+        ChangeNotifierProvider(
+          create: (_) => SettingsState(prefsService),
+        ),
+        ChangeNotifierProvider(
+          create: (_) => TransactionState(database: db)..load(),
+        ),
+        ChangeNotifierProvider(
+          create: (_) => BudgetState(database: db)..load(),
+        ),
+        ChangeNotifierProvider(
+          create: (_) => CurrencyState(
+            apiService: currencyApiService,
+            prefsService: prefsService,
+          ),
+        ),
+      ],
+      child: const _AmbaJayaMaterialApp(),
+    );
+  }
+}
+
+class _AmbaJayaMaterialApp extends StatelessWidget {
+  const _AmbaJayaMaterialApp();
+
+  @override
+  Widget build(BuildContext context) {
+    // select: MaterialApp hanya dibangun ulang saat themeMode berubah.
+    final themeMode = context.select<SettingsState, ThemeMode>(
+      (settings) => settings.themeMode,
+    );
+
     return MaterialApp(
       title: 'AmbaJaya Wallet',
       debugShowCheckedModeBanner: false,
       theme: AppUiHelpers.buildLightTheme(),
       darkTheme: AppUiHelpers.buildDarkTheme(),
-      themeMode: _themeMode,
-      home: AuthGate(
-        themeMode: _themeMode,
-        defaultCurrency: _defaultCurrency,
-        prefsService: widget.prefsService,
-        database: widget.database,
-        onThemeModeChanged: _handleThemeModeChanged,
-        onDefaultCurrencyChanged: _handleDefaultCurrencyChanged,
-      ),
+      themeMode: themeMode,
+      home: const AuthGate(),
     );
   }
 }

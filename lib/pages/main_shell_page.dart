@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
 import '../models/transaction_model.dart';
-import '../storage/database_helper.dart';
-import '../storage/prefs_service.dart';
+import '../state/auth_state.dart';
+import '../state/budget_state.dart';
+import '../state/transaction_state.dart';
 import 'app_ui_helpers.dart';
 import 'budgets_page.dart';
 import 'currency_page.dart';
@@ -12,37 +14,18 @@ import 'transaction_form_page.dart';
 import 'transactions_page.dart';
 
 /// Kerangka navigasi utama dengan BottomNavigationBar untuk 4 halaman inti.
+///
+/// State keuangan (bulan aktif, transaksi, anggaran) dibaca dari Provider
+/// sehingga tidak lagi dioper lewat callback atau refreshTick.
 class MainShellPage extends StatefulWidget {
-  const MainShellPage({
-    super.key,
-    required this.userEmail,
-    required this.themeMode,
-    required this.defaultCurrency,
-    required this.onThemeModeChanged,
-    required this.onDefaultCurrencyChanged,
-    required this.onLogout,
-    this.prefsService,
-    this.database,
-  });
-
-  final String userEmail;
-  final ThemeMode themeMode;
-  final String defaultCurrency;
-  final ValueChanged<ThemeMode> onThemeModeChanged;
-  final ValueChanged<String> onDefaultCurrencyChanged;
-  final VoidCallback onLogout;
-  final PrefsService? prefsService;
-  final DatabaseHelper? database;
+  const MainShellPage({super.key});
 
   @override
   State<MainShellPage> createState() => _MainShellPageState();
 }
 
 class _MainShellPageState extends State<MainShellPage> {
-  late final DatabaseHelper _db;
   int _selectedIndex = 0;
-  int _refreshTick = 0;
-  late String _monthKey;
 
   static const List<String> _titles = [
     'Ringkasan',
@@ -70,64 +53,42 @@ class _MainShellPageState extends State<MainShellPage> {
     ),
   ];
 
-  @override
-  void initState() {
-    super.initState();
-    _db = widget.database ?? DatabaseHelper.instance;
-    _monthKey = AppUiHelpers.currentMonthKey();
-  }
-
   void _shiftMonth(int offset) {
-    setState(() {
-      _monthKey = AppUiHelpers.shiftMonthKey(_monthKey, offset);
-    });
-  }
-
-  void _triggerRefresh() {
-    setState(() => _refreshTick++);
+    final transactionState = context.read<TransactionState>();
+    final nextMonth = AppUiHelpers.shiftMonthKey(
+      transactionState.monthKey,
+      offset,
+    );
+    transactionState.setMonth(nextMonth);
+    context.read<BudgetState>().setMonth(nextMonth);
   }
 
   Future<bool?> _openTransactionForm({TransactionModel? existing}) async {
-    final saved = await Navigator.of(context).push<bool>(
+    final monthKey = context.read<TransactionState>().monthKey;
+    return Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
         builder: (_) => TransactionFormPage(
           existingTransaction: existing,
-          initialMonthKey: _monthKey,
-          database: _db,
+          initialMonthKey: monthKey,
         ),
       ),
     );
-    if (saved == true && mounted) {
-      _triggerRefresh();
-    }
-    return saved;
   }
 
   Future<void> _openSettings() async {
     await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => SettingsPage(
-          userEmail: widget.userEmail,
-          themeMode: widget.themeMode,
-          defaultCurrency: widget.defaultCurrency,
-          prefsService: widget.prefsService,
-          database: _db,
-          onThemeModeChanged: widget.onThemeModeChanged,
-          onDefaultCurrencyChanged: widget.onDefaultCurrencyChanged,
-          onDataChanged: _triggerRefresh,
-          onLogout: widget.onLogout,
-        ),
-      ),
+      MaterialPageRoute<void>(builder: (_) => const SettingsPage()),
     );
   }
 
   Future<void> _confirmLogout() async {
+    final userEmail = context.read<AuthState>().userEmail ?? '';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Keluar dari Akun?'),
         content: Text(
-          'Sesi untuk ${widget.userEmail} akan ditutup. '
+          'Sesi untuk $userEmail akan ditutup. '
           'Data lokal di perangkat tetap tersimpan.',
         ),
         actions: [
@@ -143,45 +104,42 @@ class _MainShellPageState extends State<MainShellPage> {
       ),
     );
     if (confirmed == true && mounted) {
-      widget.onLogout();
+      context.read<AuthState>().signOut();
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    // select: hanya bagian yang membutuhkan email dan bulan aktif yang rebuild.
+    final userEmail = context.select<AuthState, String>(
+      (auth) => auth.userEmail ?? '',
+    );
+    final monthKey = context.select<TransactionState, String>(
+      (state) => state.monthKey,
+    );
+
     final pages = <Widget>[
       SummaryPage(
-        monthKey: _monthKey,
-        refreshTick: _refreshTick,
-        database: _db,
+        monthKey: monthKey,
         onPreviousMonth: () => _shiftMonth(-1),
         onNextMonth: () => _shiftMonth(1),
         onViewAllTransactions: () => setState(() => _selectedIndex = 1),
         onOpenBudgets: () => setState(() => _selectedIndex = 2),
-        onEditTransaction: (tx) => _openTransactionForm(existing: tx),
-        onDataChanged: _triggerRefresh,
+        onEditTransaction: (transaction) =>
+            _openTransactionForm(existing: transaction),
       ),
       TransactionsPage(
-        monthKey: _monthKey,
-        refreshTick: _refreshTick,
-        database: _db,
+        monthKey: monthKey,
         onPreviousMonth: () => _shiftMonth(-1),
         onNextMonth: () => _shiftMonth(1),
-        onEditTransaction: (tx) => _openTransactionForm(existing: tx),
-        onDataChanged: _triggerRefresh,
+        onEditTransaction: (transaction) =>
+            _openTransactionForm(existing: transaction),
       ),
       BudgetsPage(
-        monthKey: _monthKey,
-        refreshTick: _refreshTick,
-        database: _db,
         onPreviousMonth: () => _shiftMonth(-1),
         onNextMonth: () => _shiftMonth(1),
-        onDataChanged: _triggerRefresh,
       ),
-      CurrencyPage(
-        defaultCurrency: widget.defaultCurrency,
-        prefsService: widget.prefsService,
-      ),
+      const CurrencyPage(),
     ];
 
     final showAddFab = _selectedIndex == 0 || _selectedIndex == 1;
@@ -190,13 +148,38 @@ class _MainShellPageState extends State<MainShellPage> {
       appBar: AppBar(
         title: Text(_titles[_selectedIndex]),
         actions: [
+          // Selector: badge antrean sync hanya rebuild saat jumlahnya berubah.
+          Selector<TransactionState, int>(
+            selector: (_, state) => state.pendingSyncCount,
+            builder: (context, pendingCount, _) {
+              if (pendingCount <= 0) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Tooltip(
+                  message: '$pendingCount data menunggu sinkronisasi',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.cloud_upload_rounded,
+                        size: 18,
+                        color: Colors.orange.shade800,
+                      ),
+                      const SizedBox(width: 4),
+                      Text('$pendingCount'),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
           IconButton(
             tooltip: 'Pengaturan',
             onPressed: _openSettings,
             icon: const Icon(Icons.settings_rounded),
           ),
           IconButton(
-            tooltip: 'Keluar (${widget.userEmail})',
+            tooltip: 'Keluar ($userEmail)',
             onPressed: _confirmLogout,
             icon: const Icon(Icons.logout_rounded),
           ),

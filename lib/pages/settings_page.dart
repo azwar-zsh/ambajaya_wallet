@@ -1,40 +1,19 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
-import '../storage/database_helper.dart';
-import '../storage/prefs_service.dart';
+import '../state/auth_state.dart';
+import '../state/settings_state.dart';
+import '../state/transaction_state.dart';
 import 'app_ui_helpers.dart';
 import 'categories_page.dart';
 
 /// Halaman Pengaturan preferensi (shared_preferences), kategori, dan status sync.
-class SettingsPage extends StatefulWidget {
-  const SettingsPage({
-    super.key,
-    required this.userEmail,
-    required this.themeMode,
-    required this.defaultCurrency,
-    required this.onThemeModeChanged,
-    required this.onDefaultCurrencyChanged,
-    required this.onLogout,
-    this.prefsService,
-    this.database,
-    this.onDataChanged,
-  });
+///
+/// Tema dan mata uang default dibaca/diubah melalui [SettingsState], email
+/// pengguna dari [AuthState], dan antrean sinkronisasi dari [TransactionState].
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key});
 
-  final String userEmail;
-  final ThemeMode themeMode;
-  final String defaultCurrency;
-  final ValueChanged<ThemeMode> onThemeModeChanged;
-  final ValueChanged<String> onDefaultCurrencyChanged;
-  final VoidCallback onLogout;
-  final PrefsService? prefsService;
-  final DatabaseHelper? database;
-  final VoidCallback? onDataChanged;
-
-  @override
-  State<SettingsPage> createState() => _SettingsPageState();
-}
-
-class _SettingsPageState extends State<SettingsPage> {
   static const List<String> _currencyOptions = [
     'IDR',
     'USD',
@@ -45,72 +24,32 @@ class _SettingsPageState extends State<SettingsPage> {
     'GBP',
   ];
 
-  late final DatabaseHelper _db;
-  late ThemeMode _selectedThemeMode;
-  late String _selectedCurrency;
-  int? _pendingSyncCount;
-
-  @override
-  void initState() {
-    super.initState();
-    _db = widget.database ?? DatabaseHelper.instance;
-    _selectedThemeMode = widget.themeMode;
-    _selectedCurrency = _currencyOptions.contains(widget.defaultCurrency)
-        ? widget.defaultCurrency
-        : 'IDR';
-    _loadPendingCount();
-  }
-
-  Future<void> _loadPendingCount() async {
-    try {
-      final count = await _db.countPendingSyncItems();
-      if (!mounted) return;
-      setState(() => _pendingSyncCount = count);
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _pendingSyncCount = null);
-    }
-  }
-
-  void _selectThemeMode(ThemeMode mode) {
-    setState(() => _selectedThemeMode = mode);
-    widget.onThemeModeChanged(mode);
-  }
-
-  void _selectCurrency(String? currency) {
-    if (currency == null || currency == _selectedCurrency) return;
-    setState(() => _selectedCurrency = currency);
-    widget.onDefaultCurrencyChanged(currency);
+  void _selectCurrency(
+    BuildContext context, {
+    required String? currency,
+    required String currentCurrency,
+  }) {
+    if (currency == null || currency == currentCurrency) return;
+    context.read<SettingsState>().setDefaultCurrency(currency);
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Mata uang default disimpan: $currency'),
-      ),
+      SnackBar(content: Text('Mata uang default disimpan: $currency')),
     );
   }
 
-  Future<void> _openCategories() async {
-    final changed = await Navigator.of(context).push<bool>(
-      MaterialPageRoute<bool>(
-        builder: (_) => CategoriesPage(
-          database: _db,
-          onDataChanged: widget.onDataChanged,
-        ),
-      ),
+  Future<void> _openCategories(BuildContext context) async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(builder: (_) => const CategoriesPage()),
     );
-    if (!mounted) return;
-    if (changed == true) {
-      widget.onDataChanged?.call();
-    }
-    await _loadPendingCount();
   }
 
-  Future<void> _confirmLogout() async {
+  Future<void> _confirmLogout(BuildContext context) async {
+    final userEmail = context.read<AuthState>().userEmail ?? '';
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Keluar dari Akun?'),
         content: Text(
-          'Sesi untuk ${widget.userEmail} akan ditutup. '
+          'Sesi untuk $userEmail akan ditutup. '
           'Data lokal di perangkat tetap tersimpan.',
         ),
         actions: [
@@ -125,21 +64,42 @@ class _SettingsPageState extends State<SettingsPage> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !context.mounted) return;
 
+    final authState = context.read<AuthState>();
     Navigator.of(context).pop();
-    widget.onLogout();
+    authState.signOut();
   }
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final pendingText = _pendingSyncCount == null
+
+    final userEmail = context.select<AuthState, String>(
+      (auth) => auth.userEmail ?? '',
+    );
+    final themeMode = context.select<SettingsState, ThemeMode>(
+      (settings) => settings.themeMode,
+    );
+    final defaultCurrency = context.select<SettingsState, String>(
+      (settings) => settings.defaultCurrency,
+    );
+    final pendingSyncCount = context.select<TransactionState, int>(
+      (state) => state.pendingSyncCount,
+    );
+    final isCheckingSync = context.select<TransactionState, bool>(
+      (state) => state.isLoading,
+    );
+
+    final selectedCurrency = _currencyOptions.contains(defaultCurrency)
+        ? defaultCurrency
+        : 'IDR';
+    final pendingText = isCheckingSync
         ? 'Memeriksa antrean lokal...'
-        : _pendingSyncCount == 0
-            ? 'Semua data lokal sudah ditandai tersinkron.'
-            : '$_pendingSyncCount data menunggu sinkronisasi ke Firestore.';
+        : pendingSyncCount == 0
+        ? 'Semua data lokal sudah ditandai tersinkron.'
+        : '$pendingSyncCount data menunggu sinkronisasi ke Firestore.';
 
     return Scaffold(
       appBar: AppBar(title: const Text('Pengaturan')),
@@ -156,11 +116,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     color: colorScheme.onPrimaryContainer,
                   ),
                 ),
-                title: Text(
-                  widget.userEmail,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: const Text('Akun aktif (mode lokal sementara)'),
+                title: Text(userEmail, overflow: TextOverflow.ellipsis),
+                subtitle: const Text('Akun aktif (sesi AuthState)'),
               ),
             ),
             const SizedBox(height: 16),
@@ -193,10 +150,12 @@ class _SettingsPageState extends State<SettingsPage> {
                           label: Text('Gelap'),
                         ),
                       ],
-                      selected: {_selectedThemeMode},
+                      selected: {themeMode},
                       onSelectionChanged: (selection) {
                         if (selection.isNotEmpty) {
-                          _selectThemeMode(selection.first);
+                          context.read<SettingsState>().setThemeMode(
+                            selection.first,
+                          );
                         }
                       },
                     ),
@@ -209,7 +168,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       ),
                       child: DropdownButtonHideUnderline(
                         child: DropdownButton<String>(
-                          value: _selectedCurrency,
+                          value: selectedCurrency,
                           isExpanded: true,
                           isDense: true,
                           items: _currencyOptions.map((code) {
@@ -218,7 +177,11 @@ class _SettingsPageState extends State<SettingsPage> {
                               child: Text(code),
                             );
                           }).toList(),
-                          onChanged: _selectCurrency,
+                          onChanged: (value) => _selectCurrency(
+                            context,
+                            currency: value,
+                            currentCurrency: selectedCurrency,
+                          ),
                         ),
                       ),
                     ),
@@ -233,7 +196,7 @@ class _SettingsPageState extends State<SettingsPage> {
               child: Column(
                 children: [
                   ListTile(
-                    onTap: _openCategories,
+                    onTap: () => _openCategories(context),
                     leading: const Icon(Icons.category_rounded),
                     title: const Text('Kelola Kategori'),
                     subtitle: const Text(
@@ -244,10 +207,10 @@ class _SettingsPageState extends State<SettingsPage> {
                   const Divider(height: 1),
                   ListTile(
                     leading: Icon(
-                      (_pendingSyncCount ?? 0) > 0
+                      pendingSyncCount > 0
                           ? Icons.cloud_upload_rounded
                           : Icons.cloud_done_rounded,
-                      color: (_pendingSyncCount ?? 0) > 0
+                      color: pendingSyncCount > 0
                           ? Colors.orange.shade800
                           : Colors.green.shade700,
                     ),
@@ -255,7 +218,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     subtitle: Text(pendingText),
                     trailing: IconButton(
                       tooltip: 'Perbarui status',
-                      onPressed: _loadPendingCount,
+                      onPressed: () => context.read<TransactionState>().load(),
                       icon: const Icon(Icons.refresh_rounded),
                     ),
                   ),
@@ -283,7 +246,7 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             const SizedBox(height: 16),
             OutlinedButton.icon(
-              onPressed: _confirmLogout,
+              onPressed: () => _confirmLogout(context),
               style: OutlinedButton.styleFrom(
                 foregroundColor: colorScheme.error,
                 side: BorderSide(color: colorScheme.error),

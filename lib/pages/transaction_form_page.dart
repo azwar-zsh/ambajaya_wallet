@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
 import '../models/category_model.dart';
 import '../models/transaction_model.dart';
-import '../storage/database_helper.dart';
+import '../state/budget_state.dart';
+import '../state/transaction_state.dart';
 import 'app_ui_helpers.dart';
 
 /// Halaman tambah atau edit transaksi yang menyimpan langsung ke SQLite.
@@ -12,7 +14,6 @@ class TransactionFormPage extends StatefulWidget {
     this.existingTransaction,
     this.initialMonthKey,
     this.initialType,
-    this.database,
   });
 
   /// Bila null, halaman berjalan dalam mode tambah transaksi baru.
@@ -23,7 +24,6 @@ class TransactionFormPage extends StatefulWidget {
 
   /// Jenis default ('income' atau 'expense') untuk mode tambah.
   final String? initialType;
-  final DatabaseHelper? database;
 
   bool get isEditMode => existingTransaction != null;
 
@@ -32,7 +32,6 @@ class TransactionFormPage extends StatefulWidget {
 }
 
 class _TransactionFormPageState extends State<TransactionFormPage> {
-  late final DatabaseHelper _db;
   final TextEditingController _amountController = TextEditingController();
   final TextEditingController _noteController = TextEditingController();
 
@@ -51,7 +50,6 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
   @override
   void initState() {
     super.initState();
-    _db = widget.database ?? DatabaseHelper.instance;
 
     final existing = widget.existingTransaction;
     if (existing != null) {
@@ -103,7 +101,9 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
     });
 
     try {
-      final categories = await _db.getCategories();
+      final categories = await context
+          .read<TransactionState>()
+          .fetchCategories();
       if (!mounted) return;
       setState(() {
         _allCategories = categories;
@@ -193,6 +193,9 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
 
     setState(() => _isSaving = true);
 
+    final transactionState = context.read<TransactionState>();
+    final budgetState = context.read<BudgetState>();
+
     try {
       final now = DateTime.now();
       final note = _noteController.text.trim();
@@ -202,7 +205,7 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
         // TODO (Azwar - REST API): isi originalAmount & originalCurrency saat
         // konversi kurs mata uang asing dari open.er-api.com sudah terhubung.
         final newTx = TransactionModel(
-          id: _db.generateId(),
+          id: transactionState.generateTransactionId(),
           amount: parsedAmount!,
           categoryId: categoryId!,
           type: _selectedType,
@@ -211,7 +214,7 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
           syncStatus: TransactionModel.statusPending,
           updatedAt: now,
         );
-        await _db.upsertTransaction(newTx);
+        await transactionState.addTransaction(newTx);
       } else {
         final updatedTx = existing.copyWith(
           amount: parsedAmount!,
@@ -222,8 +225,11 @@ class _TransactionFormPageState extends State<TransactionFormPage> {
           syncStatus: TransactionModel.statusPending,
           updatedAt: now,
         );
-        await _db.updateTransaction(updatedTx);
+        await transactionState.updateTransaction(updatedTx);
       }
+
+      // Realisasi anggaran ikut berubah saat transaksi disimpan.
+      await budgetState.load();
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

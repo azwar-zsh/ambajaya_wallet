@@ -1,16 +1,15 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import '../state/auth_state.dart';
 
 /// Halaman Login dan Registrasi AmbaJaya Wallet.
 ///
-/// Sementara menggunakan validasi lokal; integrasi Firebase Authentication
-/// dan AuthState (Provider) dilakukan pada tahap estafet berikutnya.
+/// Validasi masih dilakukan lokal; sesi disimpan ke [AuthState] melalui
+/// Provider dan akan dihubungkan ke Firebase Authentication pada tahap
+/// integrasi cloud.
 class LoginPage extends StatefulWidget {
-  const LoginPage({
-    super.key,
-    required this.onAuthenticated,
-  });
-
-  final ValueChanged<String> onAuthenticated;
+  const LoginPage({super.key});
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -76,8 +75,8 @@ class _LoginPageState extends State<LoginPage> {
 
     // TODO (Rendi - Firebase Auth): ganti simulasi ini dengan
     // FirebaseAuth.signInWithEmailAndPassword / createUserWithEmailAndPassword.
-    // TODO (Azwar - Provider): kelola sesi login & error melalui AuthState.
-    widget.onAuthenticated(email);
+    // Sesi lokal dikelola oleh AuthState melalui Provider (context.read).
+    context.read<AuthState>().signIn(email);
   }
 
   @override

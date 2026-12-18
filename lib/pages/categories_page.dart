@@ -1,66 +1,29 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
 import '../models/category_model.dart';
-import '../storage/database_helper.dart';
+import '../state/budget_state.dart';
+import '../state/transaction_state.dart';
 import 'app_ui_helpers.dart';
 
 /// Halaman pengelolaan kategori pemasukan dan pengeluaran berbasis SQLite.
+///
+/// Daftar kategori dibaca dari [TransactionState]; setiap perubahan memicu
+/// muat ulang state transaksi dan anggaran.
 class CategoriesPage extends StatefulWidget {
-  const CategoriesPage({
-    super.key,
-    this.database,
-    this.onDataChanged,
-  });
-
-  final DatabaseHelper? database;
-  final VoidCallback? onDataChanged;
+  const CategoriesPage({super.key});
 
   @override
   State<CategoriesPage> createState() => _CategoriesPageState();
 }
 
 class _CategoriesPageState extends State<CategoriesPage> {
-  late final DatabaseHelper _db;
-  bool _isLoading = true;
   bool _hasChanged = false;
-  String? _errorMessage;
-
   String? _selectedType;
-  List<CategoryModel> _categories = [];
-
-  @override
-  void initState() {
-    super.initState();
-    _db = widget.database ?? DatabaseHelper.instance;
-    _loadCategories();
-  }
-
-  Future<void> _loadCategories() async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
-
-    try {
-      final rows = await _db.getCategories(type: _selectedType);
-      if (!mounted) return;
-      setState(() {
-        _categories = rows;
-        _isLoading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Gagal memuat kategori: $e';
-        _isLoading = false;
-      });
-    }
-  }
 
   void _changeTypeFilter(String? type) {
     if (_selectedType == type) return;
     setState(() => _selectedType = type);
-    _loadCategories();
   }
 
   Future<void> _openCategoryForm({CategoryModel? existing}) async {
@@ -70,17 +33,20 @@ class _CategoriesPageState extends State<CategoriesPage> {
     );
     if (result == null || !mounted) return;
 
+    final transactionState = context.read<TransactionState>();
+    final budgetState = context.read<BudgetState>();
+
     try {
       if (existing == null) {
         final newCategory = CategoryModel(
-          id: _db.generateId(),
+          id: transactionState.generateCategoryId(),
           name: result.name,
           type: result.type,
           iconKey: result.iconKey,
           colorValue: result.colorValue,
           syncStatus: CategoryModel.statusPending,
         );
-        await _db.upsertCategory(newCategory);
+        await transactionState.addCategory(newCategory);
       } else {
         final updated = existing.copyWith(
           name: result.name,
@@ -89,12 +55,12 @@ class _CategoriesPageState extends State<CategoriesPage> {
           colorValue: result.colorValue,
           syncStatus: CategoryModel.statusPending,
         );
-        await _db.updateCategory(updated);
+        await transactionState.updateCategory(updated);
       }
+      await budgetState.load();
 
       if (!mounted) return;
       _hasChanged = true;
-      widget.onDataChanged?.call();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -104,7 +70,6 @@ class _CategoriesPageState extends State<CategoriesPage> {
           ),
         ),
       );
-      await _loadCategories();
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -117,7 +82,12 @@ class _CategoriesPageState extends State<CategoriesPage> {
   }
 
   Future<void> _deleteCategory(CategoryModel category) async {
-    final usageCount = await _db.countTransactionsByCategory(category.id);
+    final transactionState = context.read<TransactionState>();
+    final budgetState = context.read<BudgetState>();
+
+    final usageCount = await transactionState.countTransactionsByCategory(
+      category.id,
+    );
     if (!mounted) return;
 
     if (usageCount > 0) {
@@ -163,20 +133,31 @@ class _CategoriesPageState extends State<CategoriesPage> {
     );
     if (confirmed != true || !mounted) return;
 
-    await _db.deleteCategory(category.id);
-    if (!mounted) return;
-    _hasChanged = true;
-    widget.onDataChanged?.call();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Kategori berhasil dihapus.')),
-    );
-    await _loadCategories();
+    try {
+      await transactionState.deleteCategory(category.id);
+      await budgetState.load();
+      if (!mounted) return;
+      _hasChanged = true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Kategori berhasil dihapus.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal menghapus kategori: $e'),
+          backgroundColor: Theme.of(context).colorScheme.error,
+        ),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+
+    final transactionState = context.watch<TransactionState>();
 
     return PopScope(
       canPop: !_hasChanged,
@@ -223,7 +204,12 @@ class _CategoriesPageState extends State<CategoriesPage> {
                 ),
               ),
               Expanded(
-                child: _buildBody(colorScheme, textTheme),
+                child: _buildBody(
+                  context,
+                  transactionState,
+                  colorScheme,
+                  textTheme,
+                ),
               ),
             ],
           ),
@@ -232,12 +218,17 @@ class _CategoriesPageState extends State<CategoriesPage> {
     );
   }
 
-  Widget _buildBody(ColorScheme colorScheme, TextTheme textTheme) {
-    if (_isLoading) {
+  Widget _buildBody(
+    BuildContext context,
+    TransactionState transactionState,
+    ColorScheme colorScheme,
+    TextTheme textTheme,
+  ) {
+    if (transactionState.isLoading) {
       return const Center(child: CircularProgressIndicator());
     }
 
-    if (_errorMessage != null) {
+    if (transactionState.errorMessage != null) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -250,10 +241,10 @@ class _CategoriesPageState extends State<CategoriesPage> {
                 color: colorScheme.error,
               ),
               const SizedBox(height: 12),
-              Text(_errorMessage!, textAlign: TextAlign.center),
+              Text(transactionState.errorMessage!, textAlign: TextAlign.center),
               const SizedBox(height: 16),
               FilledButton.icon(
-                onPressed: _loadCategories,
+                onPressed: () => context.read<TransactionState>().load(),
                 icon: const Icon(Icons.refresh_rounded),
                 label: const Text('Coba Lagi'),
               ),
@@ -263,7 +254,14 @@ class _CategoriesPageState extends State<CategoriesPage> {
       );
     }
 
-    if (_categories.isEmpty) {
+    final selectedType = _selectedType;
+    final categories = selectedType == null
+        ? transactionState.categories
+        : transactionState.categories
+              .where((category) => category.type == selectedType)
+              .toList();
+
+    if (categories.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -279,14 +277,14 @@ class _CategoriesPageState extends State<CategoriesPage> {
     }
 
     return RefreshIndicator(
-      onRefresh: _loadCategories,
+      onRefresh: () => context.read<TransactionState>().load(),
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
-        itemCount: _categories.length,
+        itemCount: categories.length,
         separatorBuilder: (_, _) => const SizedBox(height: 6),
         itemBuilder: (context, index) {
-          final category = _categories[index];
+          final category = categories[index];
           final iconColor = Color(category.colorValue);
 
           return Card(
@@ -302,10 +300,7 @@ class _CategoriesPageState extends State<CategoriesPage> {
               title: Row(
                 children: [
                   Expanded(
-                    child: Text(
-                      category.name,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                    child: Text(category.name, overflow: TextOverflow.ellipsis),
                   ),
                   if (category.isPending) ...[
                     const SizedBox(width: 4),
@@ -320,7 +315,9 @@ class _CategoriesPageState extends State<CategoriesPage> {
                   ],
                 ],
               ),
-              subtitle: Text(category.isIncome ? 'Pemasukan' : 'Pengeluaran'),
+              subtitle: Text(
+                category.isIncome ? 'Pemasukan' : 'Pengeluaran',
+              ),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -533,10 +530,7 @@ class _CategoryFormDialogState extends State<_CategoryFormDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Batal'),
         ),
-        FilledButton(
-          onPressed: _submit,
-          child: const Text('Simpan'),
-        ),
+        FilledButton(onPressed: _submit, child: const Text('Simpan')),
       ],
     );
   }

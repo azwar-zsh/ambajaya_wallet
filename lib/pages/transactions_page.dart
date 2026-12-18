@@ -1,122 +1,53 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
-import '../models/category_model.dart';
 import '../models/transaction_model.dart';
-import '../storage/database_helper.dart';
+import '../state/transaction_state.dart';
 import 'app_ui_helpers.dart';
 import 'transaction_detail_page.dart';
 
 /// Halaman daftar transaksi dengan filter per bulan dan filter jenis.
-class TransactionsPage extends StatefulWidget {
+///
+/// Daftar transaksi dan filter jenis dibaca dari [TransactionState] sehingga
+/// perubahan filter atau data langsung memperbarui tampilan.
+class TransactionsPage extends StatelessWidget {
   const TransactionsPage({
     super.key,
     required this.monthKey,
     required this.onPreviousMonth,
     required this.onNextMonth,
-    this.refreshTick = 0,
-    this.database,
     this.onEditTransaction,
-    this.onDataChanged,
   });
 
   final String monthKey;
   final VoidCallback onPreviousMonth;
   final VoidCallback onNextMonth;
-  final int refreshTick;
-  final DatabaseHelper? database;
   final Future<bool?> Function(TransactionModel transaction)? onEditTransaction;
-  final VoidCallback? onDataChanged;
 
-  @override
-  State<TransactionsPage> createState() => _TransactionsPageState();
-}
-
-class _TransactionsPageState extends State<TransactionsPage> {
-  late final DatabaseHelper _db;
-  bool _isLoading = true;
-  String? _errorMessage;
-
-  /// Null berarti tampilkan semua transaksi (pemasukan dan pengeluaran).
-  String? _selectedType;
-  Map<String, CategoryModel> _categories = {};
-  List<TransactionModel> _transactions = [];
-
-  @override
-  void initState() {
-    super.initState();
-    _db = widget.database ?? DatabaseHelper.instance;
-    _loadTransactions();
-  }
-
-  @override
-  void didUpdateWidget(covariant TransactionsPage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.monthKey != widget.monthKey ||
-        oldWidget.refreshTick != widget.refreshTick) {
-      _loadTransactions();
-    }
-  }
-
-  Future<void> _loadTransactions() async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
-    });
-
-    try {
-      final List<CategoryModel> categories = await _db.getCategories();
-      final List<TransactionModel> transactions = await _db.getTransactions(
-        month: widget.monthKey,
-        type: _selectedType,
-      );
-
-      final categoryMap = <String, CategoryModel>{};
-      for (final category in categories) {
-        categoryMap[category.id] = category;
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _categories = categoryMap;
-        _transactions = transactions;
-        _isLoading = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _errorMessage = 'Gagal memuat transaksi: $e';
-        _isLoading = false;
-      });
-    }
-  }
-
-  void _changeTypeFilter(String? type) {
-    if (_selectedType == type) return;
-    setState(() => _selectedType = type);
-    _loadTransactions();
-  }
-
-  Future<void> _openDetail(TransactionModel transaction) async {
-    final changed = await Navigator.of(context).push<bool>(
+  Future<void> _openDetail(
+    BuildContext context,
+    TransactionModel transaction,
+  ) async {
+    final finance = context.read<TransactionState>();
+    await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
         builder: (_) => TransactionDetailPage(
           transaction: transaction,
-          category: _categories[transaction.categoryId],
-          database: _db,
-          onEdit: widget.onEditTransaction,
+          category: finance.categoryById(transaction.categoryId),
+          onEdit: onEditTransaction,
         ),
       ),
     );
-    if (changed == true && mounted) {
-      await _loadTransactions();
-      widget.onDataChanged?.call();
-    }
   }
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+
+    // watch: halaman transaksi bereaksi pada perubahan daftar/filter/status.
+    final finance = context.watch<TransactionState>();
+    final selectedType = finance.selectedType;
 
     return Column(
       children: [
@@ -135,12 +66,12 @@ class _TransactionsPageState extends State<TransactionsPage> {
                     children: [
                       IconButton(
                         tooltip: 'Bulan sebelumnya',
-                        onPressed: widget.onPreviousMonth,
+                        onPressed: onPreviousMonth,
                         icon: const Icon(Icons.chevron_left_rounded),
                       ),
                       Expanded(
                         child: Text(
-                          AppUiHelpers.formatMonthLabel(widget.monthKey),
+                          AppUiHelpers.formatMonthLabel(monthKey),
                           style: textTheme.titleMedium,
                           textAlign: TextAlign.center,
                           overflow: TextOverflow.ellipsis,
@@ -148,7 +79,7 @@ class _TransactionsPageState extends State<TransactionsPage> {
                       ),
                       IconButton(
                         tooltip: 'Bulan berikutnya',
-                        onPressed: widget.onNextMonth,
+                        onPressed: onNextMonth,
                         icon: const Icon(Icons.chevron_right_rounded),
                       ),
                     ],
@@ -162,20 +93,23 @@ class _TransactionsPageState extends State<TransactionsPage> {
                 children: [
                   ChoiceChip(
                     label: const Text('Semua'),
-                    selected: _selectedType == null,
-                    onSelected: (_) => _changeTypeFilter(null),
+                    selected: selectedType == null,
+                    onSelected: (_) =>
+                        context.read<TransactionState>().setTypeFilter(null),
                   ),
                   ChoiceChip(
                     label: const Text('Pengeluaran'),
-                    selected: _selectedType == TransactionModel.typeExpense,
-                    onSelected: (_) =>
-                        _changeTypeFilter(TransactionModel.typeExpense),
+                    selected: selectedType == TransactionModel.typeExpense,
+                    onSelected: (_) => context
+                        .read<TransactionState>()
+                        .setTypeFilter(TransactionModel.typeExpense),
                   ),
                   ChoiceChip(
                     label: const Text('Pemasukan'),
-                    selected: _selectedType == TransactionModel.typeIncome,
-                    onSelected: (_) =>
-                        _changeTypeFilter(TransactionModel.typeIncome),
+                    selected: selectedType == TransactionModel.typeIncome,
+                    onSelected: (_) => context
+                        .read<TransactionState>()
+                        .setTypeFilter(TransactionModel.typeIncome),
                   ),
                 ],
               ),
@@ -183,31 +117,42 @@ class _TransactionsPageState extends State<TransactionsPage> {
           ),
         ),
         Expanded(
-          child: _buildBody(colorScheme, textTheme),
+          child: _buildBody(context, finance, colorScheme, textTheme),
         ),
       ],
     );
   }
 
-  Widget _buildBody(ColorScheme colorScheme, TextTheme textTheme) {
-    if (_isLoading) {
+  Widget _buildBody(
+    BuildContext context,
+    TransactionState finance,
+    ColorScheme colorScheme,
+    TextTheme textTheme,
+  ) {
+    Future<void> reload() => context.read<TransactionState>().load();
+
+    if (finance.isLoading) {
       return const Center(child: CircularProgressIndicator());
     }
 
-    if (_errorMessage != null) {
+    if (finance.errorMessage != null) {
       return RefreshIndicator(
-        onRefresh: _loadTransactions,
+        onRefresh: reload,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(24),
           children: [
-            Icon(Icons.error_outline_rounded, size: 48, color: colorScheme.error),
+            Icon(
+              Icons.error_outline_rounded,
+              size: 48,
+              color: colorScheme.error,
+            ),
             const SizedBox(height: 12),
-            Text(_errorMessage!, textAlign: TextAlign.center),
+            Text(finance.errorMessage!, textAlign: TextAlign.center),
             const SizedBox(height: 16),
             Center(
               child: FilledButton.icon(
-                onPressed: _loadTransactions,
+                onPressed: reload,
                 icon: const Icon(Icons.refresh_rounded),
                 label: const Text('Coba Lagi'),
               ),
@@ -217,9 +162,10 @@ class _TransactionsPageState extends State<TransactionsPage> {
       );
     }
 
-    if (_transactions.isEmpty) {
+    final transactions = finance.transactions;
+    if (transactions.isEmpty) {
       return RefreshIndicator(
-        onRefresh: _loadTransactions,
+        onRefresh: reload,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(32),
@@ -248,16 +194,18 @@ class _TransactionsPageState extends State<TransactionsPage> {
       );
     }
 
+    final categoryMap = finance.categoryMap;
+
     return RefreshIndicator(
-      onRefresh: _loadTransactions,
+      onRefresh: reload,
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
-        itemCount: _transactions.length,
+        itemCount: transactions.length,
         separatorBuilder: (_, _) => const SizedBox(height: 6),
         itemBuilder: (context, index) {
-          final tx = _transactions[index];
-          final category = _categories[tx.categoryId];
+          final tx = transactions[index];
+          final category = categoryMap[tx.categoryId];
           final isIncome = tx.isIncome;
           final amountColor =
               isIncome ? Colors.green.shade700 : colorScheme.error;
@@ -268,7 +216,7 @@ class _TransactionsPageState extends State<TransactionsPage> {
           return Card(
             margin: EdgeInsets.zero,
             child: ListTile(
-              onTap: () => _openDetail(tx),
+              onTap: () => _openDetail(context, tx),
               leading: CircleAvatar(
                 backgroundColor: iconColor.withValues(alpha: 0.14),
                 child: Icon(
@@ -301,7 +249,8 @@ class _TransactionsPageState extends State<TransactionsPage> {
               subtitle: Text(
                 tx.note.trim().isEmpty
                     ? AppUiHelpers.formatShortDate(tx.date)
-                    : '${AppUiHelpers.formatShortDate(tx.date)} • ${tx.note.trim()}',
+                    : '${AppUiHelpers.formatShortDate(tx.date)} • '
+                          '${tx.note.trim()}',
                 overflow: TextOverflow.ellipsis,
               ),
               trailing: Column(
@@ -309,7 +258,8 @@ class _TransactionsPageState extends State<TransactionsPage> {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text(
-                    '${isIncome ? '+' : '-'}${AppUiHelpers.formatCurrency(tx.amount)}',
+                    '${isIncome ? '+' : '-'}'
+                    '${AppUiHelpers.formatCurrency(tx.amount)}',
                     style: textTheme.bodyMedium?.copyWith(
                       fontWeight: FontWeight.w600,
                       color: amountColor,

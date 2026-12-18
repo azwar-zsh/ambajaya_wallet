@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
 import '../models/category_model.dart';
 import '../models/transaction_model.dart';
-import '../storage/database_helper.dart';
+import '../state/budget_state.dart';
+import '../state/transaction_state.dart';
 import 'app_ui_helpers.dart';
 
 /// Halaman detail transaksi yang menerima object [TransactionModel] via Navigator.push.
@@ -11,13 +13,11 @@ class TransactionDetailPage extends StatefulWidget {
     super.key,
     required this.transaction,
     this.category,
-    this.database,
     this.onEdit,
   });
 
   final TransactionModel transaction;
   final CategoryModel? category;
-  final DatabaseHelper? database;
   final Future<bool?> Function(TransactionModel transaction)? onEdit;
 
   @override
@@ -27,7 +27,6 @@ class TransactionDetailPage extends StatefulWidget {
 class _TransactionDetailPageState extends State<TransactionDetailPage> {
   late TransactionModel _transaction;
   CategoryModel? _category;
-  late final DatabaseHelper _db;
   bool _hasChanged = false;
   bool _isBusy = false;
 
@@ -36,26 +35,30 @@ class _TransactionDetailPageState extends State<TransactionDetailPage> {
     super.initState();
     _transaction = widget.transaction;
     _category = widget.category;
-    _db = widget.database ?? DatabaseHelper.instance;
     if (_category == null) {
       _loadCategory();
     }
   }
 
   Future<void> _loadCategory() async {
-    final loaded = await _db.getCategoryById(_transaction.categoryId);
+    final loaded = await context
+        .read<TransactionState>()
+        .fetchCategoryById(_transaction.categoryId);
     if (!mounted) return;
     setState(() => _category = loaded);
   }
 
   Future<void> _reloadTransaction() async {
-    final latest = await _db.getTransactionById(_transaction.id);
+    final transactionState = context.read<TransactionState>();
+    final latest = await transactionState.fetchTransactionById(_transaction.id);
     if (!mounted) return;
     if (latest == null) {
       Navigator.of(context).pop(true);
       return;
     }
-    final latestCategory = await _db.getCategoryById(latest.categoryId);
+    final latestCategory =
+        transactionState.categoryById(latest.categoryId) ??
+        await transactionState.fetchCategoryById(latest.categoryId);
     if (!mounted) return;
     setState(() {
       _transaction = latest;
@@ -106,16 +109,30 @@ class _TransactionDetailPageState extends State<TransactionDetailPage> {
       ),
     );
 
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
+    final transactionState = context.read<TransactionState>();
+    final budgetState = context.read<BudgetState>();
     setState(() => _isBusy = true);
-    await _db.deleteTransaction(_transaction.id);
-    if (!mounted) return;
+    try {
+      await transactionState.deleteTransaction(_transaction.id);
+      await budgetState.load();
+      if (!mounted) return;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Transaksi berhasil dihapus.')),
-    );
-    Navigator.of(context).pop(true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Transaksi berhasil dihapus.')),
+      );
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isBusy = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal menghapus transaksi: $e'),
+          backgroundColor: Theme.of(context).colorScheme.error,
+        ),
+      );
+    }
   }
 
   String _formatDateTime(DateTime dt) {
