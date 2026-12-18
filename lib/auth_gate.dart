@@ -1,37 +1,64 @@
 import 'package:material_ui/material_ui.dart';
 
-/// Widget gerbang autentikasi.
+import 'pages/login_page.dart';
+import 'pages/main_shell_page.dart';
+import 'storage/database_helper.dart';
+import 'storage/prefs_service.dart';
+
+/// Gerbang autentikasi yang menampilkan LoginPage atau MainShellPage.
 ///
-/// Tempatkan widget ini di atas halaman utama aplikasi. Widget ini
-/// menentukan halaman mana yang ditampilkan berdasarkan status login
-/// pengguna, misalnya:
-///
-/// - belum login  -> halaman login
-/// - sedang login -> halaman beranda
-///
-/// TODO: hubungkan dengan `states/` (ChangeNotifier + Provider) dan
-/// `services/` (API / Firebase / repository) sesuai kebutuhan aplikasi.
-class AuthGate extends StatelessWidget {
+/// Sementara memakai state lokal; nanti dihubungkan ke FirebaseAuth
+/// (StreamBuilder) pada tahap integrasi cloud.
+class AuthGate extends StatefulWidget {
   const AuthGate({
     super.key,
-    required this.isLoggedIn,
-    required this.loginPage,
-    required this.homePage,
+    required this.themeMode,
+    required this.defaultCurrency,
+    required this.onThemeModeChanged,
+    required this.onDefaultCurrencyChanged,
+    this.prefsService,
+    this.database,
   });
 
-  /// Status autentikasi saat ini.
-  ///
-  /// TODO: ganti dengan nilai dari AuthState (Provider) di folder `states/`.
-  final bool isLoggedIn;
+  final ThemeMode themeMode;
+  final String defaultCurrency;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
+  final ValueChanged<String> onDefaultCurrencyChanged;
+  final PrefsService? prefsService;
+  final DatabaseHelper? database;
 
-  /// Halaman yang ditampilkan ketika pengguna belum login.
-  final Widget loginPage;
+  @override
+  State<AuthGate> createState() => _AuthGateState();
+}
 
-  /// Halaman yang ditampilkan ketika pengguna sudah login.
-  final Widget homePage;
+class _AuthGateState extends State<AuthGate> {
+  // TODO (Rendi - Firebase Auth): ganti state email lokal ini dengan
+  // StreamBuilder yang memantau FirebaseAuth.instance.authStateChanges().
+  // TODO (Azwar - Provider): sinkronkan sesi pengguna melalui AuthState.
+  String? _userEmail;
 
   @override
   Widget build(BuildContext context) {
-    return isLoggedIn ? homePage : loginPage;
+    final email = _userEmail;
+    if (email == null) {
+      return LoginPage(
+        onAuthenticated: (authenticatedEmail) {
+          setState(() => _userEmail = authenticatedEmail);
+        },
+      );
+    }
+
+    return MainShellPage(
+      userEmail: email,
+      themeMode: widget.themeMode,
+      defaultCurrency: widget.defaultCurrency,
+      prefsService: widget.prefsService,
+      database: widget.database,
+      onThemeModeChanged: widget.onThemeModeChanged,
+      onDefaultCurrencyChanged: widget.onDefaultCurrencyChanged,
+      onLogout: () {
+        setState(() => _userEmail = null);
+      },
+    );
   }
 }
