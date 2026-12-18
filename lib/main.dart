@@ -1,7 +1,9 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import 'auth_gate.dart';
+import 'firebase_options.dart';
 import 'pages/app_ui_helpers.dart';
 import 'services/currency_api_service.dart';
 import 'state/auth_state.dart';
@@ -14,6 +16,10 @@ import 'storage/prefs_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Inisialisasi Firebase harus sebelum runApp.
+  await Firebase.initializeApp(
+    options: DefaultFirebaseOptions.currentPlatform,
+  );
   final prefsService = await PrefsService.init();
   runApp(AmbaJayaWalletApp(prefsService: prefsService));
 }
