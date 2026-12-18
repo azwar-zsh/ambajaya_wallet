@@ -6,6 +6,7 @@ import '../state/settings_state.dart';
 import '../state/transaction_state.dart';
 import 'app_ui_helpers.dart';
 import 'categories_page.dart';
+import 'cloud_transactions_page.dart';
 
 /// Halaman Pengaturan preferensi (shared_preferences), kategori, dan status sync.
 ///
@@ -42,6 +43,37 @@ class SettingsPage extends StatelessWidget {
     );
   }
 
+  Future<void> _openCloudData(BuildContext context) async {
+    final uid = context.read<AuthState>().uid;
+    if (uid == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Masuk dengan akun Firebase terlebih dahulu.'),
+        ),
+      );
+      return;
+    }
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: (_) => const CloudTransactionsPage()),
+    );
+  }
+
+  /// Mengunggah antrean pending ke Cloud Firestore.
+  Future<void> _syncNow(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final uid = context.read<AuthState>().uid;
+    if (uid == null) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Masuk dengan akun Firebase terlebih dahulu.'),
+        ),
+      );
+      return;
+    }
+    final message = await context.read<TransactionState>().syncPending(uid);
+    messenger.showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _confirmLogout(BuildContext context) async {
     final userEmail = context.read<AuthState>().userEmail ?? '';
     final confirmed = await showDialog<bool>(
@@ -68,7 +100,7 @@ class SettingsPage extends StatelessWidget {
 
     final authState = context.read<AuthState>();
     Navigator.of(context).pop();
-    authState.signOut();
+    await authState.signOut();
   }
 
   @override
@@ -91,14 +123,19 @@ class SettingsPage extends StatelessWidget {
     final isCheckingSync = context.select<TransactionState, bool>(
       (state) => state.isLoading,
     );
+    final isSyncing = context.select<TransactionState, bool>(
+      (state) => state.isSyncing,
+    );
 
     final selectedCurrency = _currencyOptions.contains(defaultCurrency)
         ? defaultCurrency
         : 'IDR';
-    final pendingText = isCheckingSync
+    final pendingText = isSyncing
+        ? 'Mengunggah data ke Firestore...'
+        : isCheckingSync
         ? 'Memeriksa antrean lokal...'
         : pendingSyncCount == 0
-        ? 'Semua data lokal sudah ditandai tersinkron.'
+        ? 'Semua data lokal sudah tersinkron ke Firestore.'
         : '$pendingSyncCount data menunggu sinkronisasi ke Firestore.';
 
     return Scaffold(
@@ -117,7 +154,7 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ),
                 title: Text(userEmail, overflow: TextOverflow.ellipsis),
-                subtitle: const Text('Akun aktif (sesi AuthState)'),
+                subtitle: const Text('Akun aktif (Firebase Authentication)'),
               ),
             ),
             const SizedBox(height: 16),
@@ -216,19 +253,46 @@ class SettingsPage extends StatelessWidget {
                     ),
                     title: const Text('Status Sinkronisasi Offline'),
                     subtitle: Text(pendingText),
-                    trailing: IconButton(
-                      tooltip: 'Perbarui status',
-                      onPressed: () => context.read<TransactionState>().load(),
-                      icon: const Icon(Icons.refresh_rounded),
+                    trailing: isSyncing
+                        ? const SizedBox(
+                            height: 24,
+                            width: 24,
+                            child: CircularProgressIndicator(strokeWidth: 2.5),
+                          )
+                        : Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                tooltip: 'Perbarui status',
+                                onPressed: () =>
+                                    context.read<TransactionState>().load(),
+                                icon: const Icon(Icons.refresh_rounded),
+                              ),
+                              IconButton(
+                                tooltip: 'Unggah ke Firestore',
+                                onPressed: () => _syncNow(context),
+                                icon: const Icon(Icons.cloud_upload_outlined),
+                              ),
+                            ],
+                          ),
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    onTap: () => _openCloudData(context),
+                    leading: const Icon(Icons.cloud_queue_rounded),
+                    title: const Text('Data di Cloud (Realtime)'),
+                    subtitle: const Text(
+                      'Lihat transaksi yang sudah tersimpan di Firestore',
                     ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
                   ),
                 ],
               ),
             ),
             const SizedBox(height: 8),
             Text(
-              'Catatan: tombol unggah antrean pending ke Cloud Firestore '
-              'akan dihubungkan pada tahap integrasi Firebase (Rendi).',
+              'Tekan ikon unggah untuk mengirim antrean pending ke Cloud '
+              'Firestore. Data disimpan terpisah untuk setiap akun.',
               style: textTheme.bodySmall?.copyWith(
                 color: colorScheme.onSurfaceVariant,
               ),

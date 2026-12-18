@@ -1,21 +1,30 @@
+import 'dart:async';
+
+import 'package:firebase_core/firebase_core.dart' show FirebaseException;
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 
 import '../models/category_model.dart';
 import '../models/transaction_model.dart';
 import '../pages/app_ui_helpers.dart';
+import '../services/firestore_sync_service.dart';
 import '../storage/database_helper.dart';
 
 /// State transaksi, kategori, dan ringkasan bulanan yang terhubung ke SQLite.
 class TransactionState extends ChangeNotifier {
-  TransactionState({DatabaseHelper? database, String? initialMonthKey})
-      : _db = database ?? DatabaseHelper.instance,
+  TransactionState({
+    DatabaseHelper? database,
+    String? initialMonthKey,
+    this._syncService,
+  })  : _db = database ?? DatabaseHelper.instance,
         _monthKey = initialMonthKey ?? AppUiHelpers.currentMonthKey();
 
   final DatabaseHelper _db;
+  FirestoreSyncService? _syncService;
 
   String _monthKey;
   String? _selectedType;
   bool _isLoading = true;
+  bool _isSyncing = false;
   String? _errorMessage;
   List<CategoryModel> _categories = const [];
   Map<String, CategoryModel> _categoriesById = const {};
@@ -33,6 +42,7 @@ class TransactionState extends ChangeNotifier {
   String get monthKey => _monthKey;
   String? get selectedType => _selectedType;
   bool get isLoading => _isLoading;
+  bool get isSyncing => _isSyncing;
   String? get errorMessage => _errorMessage;
 
   List<CategoryModel> get categories => _categories;
@@ -84,6 +94,35 @@ class TransactionState extends ChangeNotifier {
       _isLoading = false;
     }
     _notifySafely();
+  }
+
+  /// Mengunggah antrean pending ke Cloud Firestore milik [uid].
+  /// Mengembalikan pesan hasil yang siap ditampilkan ke pengguna.
+  Future<String> syncPending(String uid) async {
+    if (_isSyncing) return 'Sinkronisasi sedang berjalan.';
+    _isSyncing = true;
+    _notifySafely();
+
+    try {
+      final service = _syncService ??= FirestoreSyncService(database: _db);
+      final count = await service.uploadPending(uid);
+      await load();
+      if (count == 0) return 'Tidak ada data yang perlu diunggah.';
+      return '$count data berhasil diunggah ke Firestore.';
+    } on TimeoutException {
+      return 'Koneksi lambat atau offline. Data tetap aman dan akan '
+          'diunggah saat sinkronisasi berikutnya.';
+    } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied') {
+        return 'Akses ditolak. Periksa Security Rules Firestore.';
+      }
+      return 'Gagal sinkronisasi: ${e.message ?? e.code}';
+    } catch (e) {
+      return 'Gagal sinkronisasi: $e';
+    } finally {
+      _isSyncing = false;
+      _notifySafely();
+    }
   }
 
   Future<void> setMonth(String monthKey) async {

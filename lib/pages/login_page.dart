@@ -5,9 +5,9 @@ import '../state/auth_state.dart';
 
 /// Halaman Login dan Registrasi AmbaJaya Wallet.
 ///
-/// Validasi masih dilakukan lokal; sesi disimpan ke [AuthState] melalui
-/// Provider dan akan dihubungkan ke Firebase Authentication pada tahap
-/// integrasi cloud.
+/// Validasi format dilakukan lokal, lalu autentikasi diteruskan ke
+/// Firebase Authentication melalui [AuthState]. Perpindahan halaman
+/// ditangani oleh AuthGate saat status sesi berubah.
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
 
@@ -22,9 +22,11 @@ class _LoginPageState extends State<LoginPage> {
 
   bool _isRegisterMode = false;
   bool _obscurePassword = true;
+  bool _isLoading = false;
   String? _emailError;
   String? _passwordError;
   String? _confirmError;
+  String? _authError;
 
   @override
   void dispose() {
@@ -40,11 +42,14 @@ class _LoginPageState extends State<LoginPage> {
       _emailError = null;
       _passwordError = null;
       _confirmError = null;
+      _authError = null;
       _confirmController.clear();
     });
   }
 
-  void _submit() {
+  Future<void> _submit() async {
+    if (_isLoading) return;
+
     final email = _emailController.text.trim();
     final password = _passwordController.text;
     final confirm = _confirmController.text;
@@ -67,16 +72,26 @@ class _LoginPageState extends State<LoginPage> {
       _emailError = emailError;
       _passwordError = passwordError;
       _confirmError = confirmError;
+      _authError = null;
     });
 
     if (emailError != null || passwordError != null || confirmError != null) {
       return;
     }
 
-    // TODO (Rendi - Firebase Auth): ganti simulasi ini dengan
-    // FirebaseAuth.signInWithEmailAndPassword / createUserWithEmailAndPassword.
-    // Sesi lokal dikelola oleh AuthState melalui Provider (context.read).
-    context.read<AuthState>().signIn(email);
+    final auth = context.read<AuthState>();
+    setState(() => _isLoading = true);
+
+    final error = _isRegisterMode
+        ? await auth.registerWithEmail(email, password)
+        : await auth.signInWithEmail(email, password);
+
+    // Bila berhasil, AuthGate menggantikan halaman ini sehingga tidak mounted.
+    if (!mounted) return;
+    setState(() {
+      _isLoading = false;
+      _authError = error;
+    });
   }
 
   @override
@@ -129,6 +144,7 @@ class _LoginPageState extends State<LoginPage> {
                           const SizedBox(height: 16),
                           TextField(
                             controller: _emailController,
+                            enabled: !_isLoading,
                             keyboardType: TextInputType.emailAddress,
                             textInputAction: TextInputAction.next,
                             decoration: InputDecoration(
@@ -141,6 +157,7 @@ class _LoginPageState extends State<LoginPage> {
                           const SizedBox(height: 14),
                           TextField(
                             controller: _passwordController,
+                            enabled: !_isLoading,
                             obscureText: _obscurePassword,
                             textInputAction: _isRegisterMode
                                 ? TextInputAction.next
@@ -173,6 +190,7 @@ class _LoginPageState extends State<LoginPage> {
                             const SizedBox(height: 14),
                             TextField(
                               controller: _confirmController,
+                              enabled: !_isLoading,
                               obscureText: _obscurePassword,
                               textInputAction: TextInputAction.done,
                               onSubmitted: (_) => _submit(),
@@ -183,19 +201,35 @@ class _LoginPageState extends State<LoginPage> {
                               ),
                             ),
                           ],
+                          if (_authError != null) ...[
+                            const SizedBox(height: 14),
+                            Text(
+                              _authError!,
+                              style: textTheme.bodyMedium?.copyWith(
+                                color: colorScheme.error,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
                           const SizedBox(height: 20),
                           FilledButton(
-                            onPressed: _submit,
+                            onPressed: _isLoading ? null : _submit,
                             child: Padding(
                               padding: const EdgeInsets.symmetric(vertical: 12),
-                              child: Text(
-                                _isRegisterMode ? 'Daftar' : 'Masuk',
-                              ),
+                              child: _isLoading
+                                  ? const SizedBox(
+                                      height: 20,
+                                      width: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : Text(_isRegisterMode ? 'Daftar' : 'Masuk'),
                             ),
                           ),
                           const SizedBox(height: 8),
                           TextButton(
-                            onPressed: _toggleMode,
+                            onPressed: _isLoading ? null : _toggleMode,
                             child: Text(
                               _isRegisterMode
                                   ? 'Sudah punya akun? Masuk'
@@ -208,8 +242,7 @@ class _LoginPageState extends State<LoginPage> {
                   ),
                   const SizedBox(height: 16),
                   Text(
-                    'Tahap fondasi lokal: autentikasi Firebase akan '
-                    'dihubungkan pada estafet integrasi cloud.',
+                    'Akun dikelola oleh Firebase Authentication.',
                     style: textTheme.bodySmall?.copyWith(
                       color: colorScheme.onSurfaceVariant,
                     ),
