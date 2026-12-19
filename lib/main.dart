@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -6,6 +9,7 @@ import 'auth_gate.dart';
 import 'firebase_options.dart';
 import 'pages/app_ui_helpers.dart';
 import 'services/currency_api_service.dart';
+import 'services/fcm_service.dart';
 import 'state/auth_state.dart';
 import 'state/budget_state.dart';
 import 'state/currency_state.dart';
@@ -20,8 +24,14 @@ Future<void> main() async {
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
+  // Handler FCM untuk kondisi background/terminated (harus top-level).
+  FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+
   final prefsService = await PrefsService.init();
   runApp(AmbaJayaWalletApp(prefsService: prefsService));
+
+  // Dijalankan setelah runApp agar dialog izin tidak menahan tampilan awal.
+  unawaited(FcmService.instance.init());
 }
 
 /// Root widget AmbaJaya Wallet (KasKu).
@@ -81,6 +91,7 @@ class _AmbaJayaMaterialApp extends StatelessWidget {
     return MaterialApp(
       title: 'AmbaJaya Wallet',
       debugShowCheckedModeBanner: false,
+      scaffoldMessengerKey: rootMessengerKey,
       theme: AppUiHelpers.buildLightTheme(),
       darkTheme: AppUiHelpers.buildDarkTheme(),
       themeMode: themeMode,
